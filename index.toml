@@ -2,7 +2,7 @@ schema = 1
 
 [[core]]
 id = "kernwood.java"
-version = "1.0.1"
-manifest_url = "https://richardspinola.github.io/kernwood-cores/kernwood.java/1.0.1/core.toml"
-manifest_sha256 = "e8c7dc1987b0b566119197cc9cf7cb3c2411a756f9b494a3059af0d493101741"
-size = 57934
+version = "1.0.2"
+manifest_url = "https://richardspinola.github.io/kernwood-cores/kernwood.java/1.0.2/core.toml"
+manifest_sha256 = "2442c3045f633c918b22b00e5bc4e20c1d7115b20c08472adf18398b3a2e1d94"
+size = 57955
