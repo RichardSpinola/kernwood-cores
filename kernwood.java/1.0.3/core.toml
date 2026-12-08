@@ -1,0 +1,1627 @@
+# Java core manifest (contract: docs/contracts/core.md). This is the source of the file that
+# ships inside the core; the service reads the `[[command]]` entries from the INSTALLED core, and
+# they are the only server calls `lang/executeCommand` forwards. Nothing else is declared until
+# the central reviews it.
+schema = 1
+id = "kernwood.java"
+name = "Java"
+brand = "Heartroast"
+version = "1.0.3"
+publisher = "kernwood"
+description = "Java with Maven and Gradle: editing, build, run, debug and tests."
+license = "EPL-2.0 AND EPL-1.0 AND MIT AND Apache-2.0 AND GPL-2.0-with-classpath-exception"
+
+# Kernwood versions and protocol this core works with (docs/contracts/core.md §2.1).
+[engine]
+kernwood = ">=0.4 <2"
+protocol = 1
+
+# What the welcome shows before the core is installed (docs/contracts/core.md §2.1): one line
+# of what comes, the download size, and the parts Kernu carries to the tower.
+
+[showcase]
+summary = "JDK 25 (Temurin), the Java language server, the debugger, Maven and Gradle"
+size = "~340 MB"
+parts = [
+  { label = "JDK 25", sub = "Runtime" },
+  { label = "jdtls", sub = "Language server" },
+  { label = "Debug", sub = "java-debug" },
+  { label = "Lombok", sub = "Annotations" },
+]
+
+# Detection (docs/contracts/core.md §2.2): a signal file at the root, else a source file with one
+# of these extensions near the top of the folder (a plain project with no build file).
+[detect]
+files = ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+extensions = ["java"]
+priority = 50
+
+# SDKs (docs/contracts/core.md §2.4): a JDK already on the machine is offered, never used by
+# itself. Only files are read: `bin/java` and `bin/javac` must be there, the version comes from
+# the `release` file ("1.8.0" counts as 8).
+[[sdk]]
+id = "jdk"
+name = "JDK"
+versions = ["25", "21", "17"]
+default = "25"
+check = { files = ["bin/java", "bin/javac"], release = "release", version_regex = '^JAVA_VERSION="((?:1\.)?(\d+)[^"]*)"' }
+
+[sdk.detect]
+env = ["JAVA_HOME"]
+paths = ["/usr/lib/jvm/*", "~/.sdkman/candidates/java/*", "~/.jdks/*"]
+windows_paths = ["C:/Program Files/Java/*", "C:/Program Files/Eclipse Adoptium/*"]
+
+# Languages (docs/contracts/core.md §2.3). The roots tell the project tree where code and
+# resources live; `fallback_root` is used when none of `source_roots` is in the project.
+[languages.java]
+name = "Java"
+extensions = ["java"]
+grammar = "java"
+lsp = "jdtls"
+# Without a build file, a folder is a code root when the package line of its files says so
+# (`src/rpg/app/App.java` with `package rpg.app;` → `src`); the server gets them as ${package_roots}.
+package_regex = '^\s*package\s+([\w.]+)\s*;'
+line_comment = "//"
+block_comment = ["/*", "*/"]
+source_roots = ["src/main/java", "src/test/java"]
+resource_roots = ["src/main/resources", "src/test/resources"]
+fallback_root = "src"
+  # The server's completion list, IntelliJ-like: types people almost never mean are hidden,
+  # members come before types, at most `max` rows.
+  # "New" in the project tree (docs/contracts/core-features.md §2.11): how the name box of this
+  # language reads what is typed (`a.b.Name extends Base implements I`), and the package line.
+  [languages.java.new_file]
+  title = "New Java class"
+  placeholder = "Name (or pkg.Name extends … implements …)"
+  input = '^(?<qualified>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*?)(?:\.java)?(?:\s+extends\s+(?<extends>[A-Za-z_$][\w$.]*(?:<[^{}]*>)?(?:\s*,\s*[A-Za-z_$][\w$.]*(?:<[^{}]*>)?)*))?(?:\s+implements\s+(?<implements>[A-Za-z_$][\w$.]*(?:<[^{}]*>)?(?:\s*,\s*[A-Za-z_$][\w$.]*(?:<[^{}]*>)?)*))?$'
+  separator = "."
+  part = '^[A-Za-z_$][A-Za-z0-9_$]*$'
+  extension = ".java"
+  package_line = "package ${package};\n\n"
+  clauses = { extends = " extends ${value}", implements = " implements ${value}" }
+  folder_title = "New package"
+  folder_placeholder = "com.example.package"
+  error_empty = "Enter a class name."
+  error_invalid = "Enter a valid Java class name."
+  error_clause = "${kind} cannot use ${clause}."
+  error_folder_empty = "Enter a package name."
+  error_folder_invalid = "Enter a valid Java package name."
+  # Complete Statement (Ctrl+Shift+Enter): a control head or a method head opens a block.
+  [languages.java.complete_statement]
+  block_head = '^(if|for|while|switch|catch|synchronized)\b|^(else|try|finally)\s*$|^(public|protected|private|static|final|abstract|class|interface|record|enum|[\w<>[\]]+)\s+.+\)\s*(throws\s+[\w.,\s]+)?$'
+  not_block = '^(?!(if|for|while|switch|catch|synchronized)\b).*='
+  terminator = ";"
+  block = [" {", "}"]
+  complete_after = [";", "{", "}", ","]
+  [languages.java.completion]
+  hide = ["java.awt.List", "java.sql.Date", "java.sql.Time", "java.sql.Timestamp", "javax.swing.Timer", "java.awt.Panel"]
+  order = "members-first"
+  max = 50
+
+# Language server (docs/contracts/core.md §2.6). Few GC and compiler threads: indexing must not
+# take every core from the editor typing next to it. `.project`, `.classpath` and `.settings/` go
+# to the server's data folder, not the user's project. jdtls writes into its configuration folder,
+# so it gets a copy per project (`copy`).
+[servers.lsp.jdtls]
+transport = "stdio"
+requires = ["sdk:jdk", "server:jdtls"]
+command = "${sdk:jdk}/bin/java"
+args_if_file = { "${download:lombok}" = ["-javaagent:${download:lombok}", "-Xbootclasspath/a:${download:lombok}"] }
+args = [
+  "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+  "-Dosgi.bundles.defaultStartLevel=4",
+  "-Declipse.product=org.eclipse.jdt.ls.core.product",
+  "-Dfile.encoding=utf8",
+  "-XX:+UseParallelGC", "-XX:GCTimeRatio=4", "-XX:AdaptiveSizePolicyWeight=90",
+  "-XX:ParallelGCThreads=2", "-XX:CICompilerCount=2",
+  "-XX:GCTimeLimit=90", "-XX:GCHeapFreeLimit=5", "-XX:+ExitOnOutOfMemoryError",
+  "-Dsun.zip.disableMemoryMapping=true",
+  "-Djava.import.generatesMetadataFilesAtProjectRoot=false",
+  "-Xmx${heap}", "-Xms100m", "-Xlog:disable",
+  "--add-modules=ALL-SYSTEM",
+  "--add-opens", "java.base/java.util=ALL-UNNAMED",
+  "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+  "-jar", "${download:jdtls}/plugins/org.eclipse.equinox.launcher_*.jar",
+  "-configuration", "${project_data}/config",
+  "-data", "${project_data}/data",
+]
+copy = { config = "${download:jdtls}/config_${os}" }
+settings_section = "java"
+# Library sources open read-only: `jdt://` documents, their text from this request.
+uri_schemes = ["jdt"]
+document_request = "java/classFileContents"
+heap = { default = "1G", min = "512M", setting = "cores.java.heap" }
+# A server stuck collecting garbage gives up (GCTimeLimit) and ends with code 3
+# (ExitOnOutOfMemoryError): the app then says it ran out of memory and offers more.
+out_of_memory_exit = 3
+
+# What jdtls gets at `initialize` and answers to `workspace/configuration` (section "java"),
+# and the profile files it reads, written to the project's data folder before the start.
+[servers.lsp.jdtls.init_options]
+bundles = ["${download:java-debug}"]
+# Standard `$/progress` (window.workDoneProgress), not jdtls's own progress reports.
+extendedClientCapabilities = { progressReportProvider = false, classFileContentsSupport = true }
+
+[servers.lsp.jdtls.settings]
+import.maven.offline.enabled = true
+import.generatesMetadataFilesAtProjectRoot = false
+import.exclusions = ["**/node_modules/**", "**/.metadata/**", "**/archetype-resources/**", "**/META-INF/maven/**", "**/out/**"]
+autobuild.enabled = true
+compile.nullAnalysis.mode = "automatic"
+inlayHints.parameterNames.enabled = "literals"
+inlayHints.variableTypes.enabled = true
+inlayHints.parameterTypes.enabled = true
+signatureHelp.enabled = true
+signatureHelp.description.enabled = true
+edit.smartSemicolonDetection.enabled = true
+quickfix.showAt = "line"
+saveActions.organizeImports = true
+sources.organizeImports = { starThreshold = 5, staticStarThreshold = 3 }
+# Like IntelliJ: `name()` with the caret inside and the parameter hints open, not the parameter
+# names pasted as code (which the compiler then marks as errors).
+completion.guessMethodArguments = "off"
+completion.importOrder = ["", "javax", "java", "#"]
+completion.chain.enabled = true
+completion.postfix.enabled = false
+completion.maxResults = 50
+completion.matchCase = "off"
+completion.filteredTypes = ["java.awt.List", "com.sun.*", "sun.*", "jdk.*", "org.graalvm.*", "io.micrometer.shaded.*"]
+format.settings.profile = "IntelliJ"
+format.settings.url = "${project_data}/profiles/estilo.xml"
+settings.url = "${project_data}/profiles/inspecoes.prefs"
+# Generate options (`cores.java.gen.*` below): the dialogs show them, kept per project (§2.14).
+codeGeneration.insertionLocation = "${setting:cores.java.gen.insert}"
+codeGeneration.generateComments = "${setting:cores.java.gen.comments}"
+codeGeneration.useBlocks = "${setting:cores.java.gen.blocks}"
+codeGeneration.hashCodeEquals = { useJava7Objects = "${setting:cores.java.gen.equals_objects}", useInstanceof = "${setting:cores.java.gen.equals_instanceof}" }
+codeGeneration.toString = { codeStyle = "${setting:cores.java.gen.tostring_style}", skipNullValues = "${setting:cores.java.gen.tostring_skip_nulls}", listArrayContents = "${setting:cores.java.gen.tostring_arrays}", limitElements = "${setting:cores.java.gen.tostring_limit}" }
+typeHierarchy.lazyLoad = false
+project.sourcePaths = ["${package_roots}"]
+project.referencedLibraries = ["lib/**/*.jar"]
+# Network stays off inside the sandboxed core until downloads are enabled.
+eclipse.downloadSources = false
+maven.downloadSources = false
+
+# 43 compiler inspections set to `warning`, and the IntelliJ-like formatter profile.
+[servers.lsp.jdtls.write]
+"profiles/inspecoes.prefs" = '''
+org.eclipse.jdt.core.compiler.problem.unusedLocal=warning
+org.eclipse.jdt.core.compiler.problem.unusedImport=warning
+org.eclipse.jdt.core.compiler.problem.unusedPrivateMember=warning
+org.eclipse.jdt.core.compiler.problem.deadCode=warning
+org.eclipse.jdt.core.compiler.problem.missingOverrideAnnotation=warning
+org.eclipse.jdt.core.compiler.problem.noEffectAssignment=warning
+org.eclipse.jdt.core.compiler.problem.emptyStatement=warning
+org.eclipse.jdt.core.compiler.problem.unnecessaryTypeCheck=warning
+org.eclipse.jdt.core.compiler.problem.redundantNullCheck=warning
+org.eclipse.jdt.core.compiler.problem.possibleAccidentalBooleanAssignment=warning
+org.eclipse.jdt.core.compiler.problem.fallthroughCase=warning
+org.eclipse.jdt.core.compiler.problem.staticAccessReceiver=warning
+org.eclipse.jdt.core.compiler.problem.comparingIdentical=warning
+org.eclipse.jdt.core.compiler.problem.nullReference=warning
+org.eclipse.jdt.core.compiler.problem.potentialNullReference=warning
+org.eclipse.jdt.core.compiler.problem.unclosedCloseable=warning
+org.eclipse.jdt.core.compiler.problem.potentiallyUnclosedCloseable=warning
+org.eclipse.jdt.core.compiler.problem.unusedObjectAllocation=warning
+org.eclipse.jdt.core.compiler.problem.missingHashCodeMethod=warning
+org.eclipse.jdt.core.compiler.problem.unusedLabel=warning
+org.eclipse.jdt.core.compiler.problem.unusedTypeParameter=warning
+org.eclipse.jdt.core.compiler.problem.redundantSpecificationOfTypeArguments=warning
+org.eclipse.jdt.core.compiler.problem.redundantSuperinterface=warning
+org.eclipse.jdt.core.compiler.problem.unusedTypeArgumentsForMethodInvocation=warning
+org.eclipse.jdt.core.compiler.problem.methodWithConstructorName=warning
+org.eclipse.jdt.core.compiler.problem.overridingMethodWithoutSuperInvocation=warning
+org.eclipse.jdt.core.compiler.problem.unlikelyCollectionMethodArgumentType=warning
+org.eclipse.jdt.core.compiler.problem.unlikelyEqualsArgumentType=warning
+org.eclipse.jdt.core.compiler.problem.hiddenCatchBlock=warning
+org.eclipse.jdt.core.compiler.problem.overridingPackageDefaultMethod=warning
+org.eclipse.jdt.core.compiler.problem.incompatibleNonInheritedInterfaceMethod=warning
+org.eclipse.jdt.core.compiler.problem.varargsArgumentNeedCast=warning
+org.eclipse.jdt.core.compiler.problem.enumIdentifier=warning
+org.eclipse.jdt.core.compiler.problem.unusedWarningToken=warning
+org.eclipse.jdt.core.compiler.problem.indirectStaticAccess=warning
+org.eclipse.jdt.core.compiler.problem.incompleteEnumSwitch=warning
+org.eclipse.jdt.core.compiler.problem.noImplicitStringConversion=warning
+org.eclipse.jdt.core.compiler.problem.finalParameterBound=warning
+org.eclipse.jdt.core.compiler.problem.missingSynchronizedOnInheritedMethod=warning
+org.eclipse.jdt.core.compiler.problem.typeParameterHiding=warning
+org.eclipse.jdt.core.compiler.problem.fieldHiding=warning
+org.eclipse.jdt.core.compiler.problem.unusedExceptionParameter=warning
+org.eclipse.jdt.core.compiler.problem.unusedDeclaredThrownException=warning
+'''
+"profiles/estilo.xml" = '''<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<profiles version="21">
+  <profile kind="CodeFormatterProfile" name="IntelliJ" version="21">
+    <setting id="org.eclipse.jdt.core.formatter.tabulation.char" value="space"/>
+    <setting id="org.eclipse.jdt.core.formatter.tabulation.size" value="4"/>
+    <setting id="org.eclipse.jdt.core.formatter.indentation.size" value="4"/>
+    <setting id="org.eclipse.jdt.core.formatter.continuation_indentation" value="2"/>
+    <setting id="org.eclipse.jdt.core.formatter.continuation_indentation_for_array_initializer" value="2"/>
+    <setting id="org.eclipse.jdt.core.formatter.lineSplit" value="120"/>
+    <setting id="org.eclipse.jdt.core.formatter.comment.line_length" value="120"/>
+    <setting id="org.eclipse.jdt.core.formatter.join_wrapped_lines" value="false"/>
+    <setting id="org.eclipse.jdt.core.formatter.join_lines_in_comments" value="false"/>
+  </profile>
+</profiles>
+'''
+
+# What the server reaches in the sandbox (docs/contracts/permissions.md): the Maven and Gradle
+# caches it shares with the build tools, the JVM's own /etc folder, and the network for the
+# repositories. The user can narrow both with the two settings below.
+[permissions]
+grant = [
+  "fs:project-write",
+  "fs:path:~/.m2:write",
+  "fs:path:~/.gradle:write",
+  "fs:path:/etc/java",
+  "net:repo.maven.apache.org",
+  "net:plugins.gradle.org",
+  "net:services.gradle.org",
+]
+reason."fs:path:~/.m2:write" = "Maven keeps downloaded libraries here, shared with other tools."
+reason."fs:path:~/.gradle:write" = "Gradle keeps downloaded libraries here, shared with other tools."
+reason."fs:path:/etc/java" = "The JVM reads its system settings here."
+
+[[setting]]
+key = "cores.java.network"
+type = "enum"
+values = ["open", "off"]
+default = "open"
+title = "Server network"
+scope = "machine"
+sandbox = { when = "off", effect = "network-off" }
+
+[[setting]]
+key = "cores.java.heap"
+type = "enum"
+values = ["512M", "768M", "1G", "1536M", "2G", "3G", "4G"]
+labels = ["512 MB", "768 MB", "1 GB", "1.5 GB", "2 GB", "3 GB", "4 GB"]
+default = "1G"
+title = "Language server memory"
+scope = "machine"
+
+[[setting]]
+key = "cores.java.m2"
+type = "enum"
+values = ["shared", "readonly"]
+default = "shared"
+title = "Maven and Gradle caches"
+scope = "machine"
+sandbox = { when = "readonly", effect = "paths-read-only" }
+
+# Generate options (Alt+Insert dialogs), read by jdtls as `java.codeGeneration.*`.
+[[setting]]
+key = "cores.java.gen.insert"
+type = "enum"
+values = ["afterCursor", "beforeCursor", "lastMember"]
+labels = ["After the cursor", "Before the cursor", "At the end of the class"]
+default = "afterCursor"
+title = "Insert"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.comments"
+type = "bool"
+default = false
+title = "Javadoc comments"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.blocks"
+type = "bool"
+default = true
+title = "Braces around one-line ifs"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.equals_objects"
+type = "bool"
+default = true
+title = "Use java.util.Objects (Java 7+)"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.equals_instanceof"
+type = "bool"
+default = true
+title = "Compare types with instanceof"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.tostring_style"
+type = "enum"
+values = ["STRING_CONCATENATION", "STRING_BUILDER", "STRING_BUILDER_CHAINED", "STRING_FORMAT"]
+labels = ["String concatenation", "StringBuilder", "StringBuilder, chained", "String.format"]
+default = "STRING_CONCATENATION"
+title = "Build the text with"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.tostring_skip_nulls"
+type = "bool"
+default = false
+title = "Skip null values"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.tostring_arrays"
+type = "bool"
+default = false
+title = "List array contents"
+scope = "any"
+
+[[setting]]
+key = "cores.java.gen.tostring_limit"
+type = "int"
+min = 0
+max = 1000
+default = 0
+title = "Items listed per collection (0 = all)"
+scope = "any"
+
+# Files that can make the build tools run code: a change outside Kernwood takes the project out
+# of Trust. A saved build file makes the server read the project again. `.gradle` is a cache.
+[watch]
+trust_files = ["**/pom.xml", "**/build.gradle", "**/build.gradle.kts", "**/settings.gradle", "**/settings.gradle.kts", "**/gradle.properties", "**/gradlew", "**/gradlew.bat", "**/mvnw", "**/mvnw.cmd", "**/.mvn/**", "**/gradle/wrapper/**"]
+skip = [".gradle"]
+reload_on = ["**/pom.xml", "**/build.gradle", "**/build.gradle.kts", "**/settings.gradle", "**/settings.gradle.kts"]
+reload_command = "java.project.reload"
+
+# Build tools (docs/contracts/core.md §2.7), in the order they are tried: the first whose `detect`
+# file is at the root wins; `fallback` is a root with none of them but with Java files.
+# `${build}` is the wrapper when the project has one (here or in a parent, up to the Git root),
+# else `tool` from PATH, where the tools of this core come first (`[task_env]`).
+[[build]]
+id = "maven"
+name = "Maven"
+detect = ["pom.xml"]
+wrapper = "mvnw"
+tool = "mvn"
+missing = "Maven was not found: add the Maven wrapper (mvnw) to the project or install Maven"
+# Build Tools: the goals offered, the `[[run_kind]]` that runs them (field `goals`), and the
+# modules read from the build file (`strip` first, then `item` inside each `block`).
+goals = ["clean", "validate", "compile", "test", "package", "verify", "install"]
+run_kind = "maven"
+  [build.modules]
+  files = ["pom.xml"]
+  strip = ['<!--[\s\S]*?-->', '<parent>[\s\S]*?</parent>']
+  block = '<modules>([\s\S]*?)</modules>'
+  item = '<module>\s*([^<\s]+)\s*</module>'
+  dir = "${module}"
+  goal = "${goal}"
+  working_dir = "${dir}"
+
+[[build]]
+id = "gradle"
+name = "Gradle"
+detect = ["build.gradle", "build.gradle.kts"]
+wrapper = "gradlew"
+tool = "gradle"
+missing = "Gradle was not found: add the Gradle wrapper (gradlew) to the project or install Gradle"
+goals = ["clean", "classes", "test", "check", "assemble", "build"]
+run_kind = "gradle"
+  [build.modules]
+  files = ["settings.gradle.kts", "settings.gradle"]
+  strip = ['/\*[\s\S]*?\*/', '//[^\n]*']
+  block = '\binclude\s*\(?([^)\n]*)\)?'
+  item = '''["']:?([^"']+)["']'''
+  dir = "${module}"
+  dir_replace = [":", "/"]
+  goal = ":${module}:${goal}"
+  working_dir = ""
+
+[[build]]
+id = "plain"
+name = "javac"
+fallback = true
+
+# Tasks and run configurations of this core run with the chosen JDK and the core's own build
+# tools first on PATH. A value whose variable has nothing installed is left out.
+[task_env]
+vars = { JAVA_HOME = "${sdk:jdk}" }
+path = ["${sdk:jdk}/bin", "${download:maven}/bin", "${download:gradle}/bin"]
+
+[[task_template]]
+id = "build"
+title = "Build"
+group = "build"
+for = "maven"
+command = "${build} -B test-compile"
+
+[[task_template]]
+id = "rebuild"
+title = "Rebuild"
+group = "build"
+for = "maven"
+command = "${build} -B clean test-compile"
+
+[[task_template]]
+id = "export"
+title = "Package"
+group = "build"
+for = "maven"
+command = "${build} -B package -DskipTests"
+
+[[task_template]]
+id = "test"
+title = "Test"
+group = "test"
+for = "maven"
+command = "${build} -B test"
+
+[[task_template]]
+id = "build"
+title = "Build"
+group = "build"
+for = "gradle"
+command = "${build} testClasses"
+
+[[task_template]]
+id = "rebuild"
+title = "Rebuild"
+group = "build"
+for = "gradle"
+command = "${build} clean testClasses"
+
+[[task_template]]
+id = "export"
+title = "Package"
+group = "build"
+for = "gradle"
+command = "${build} jar"
+
+[[task_template]]
+id = "test"
+title = "Test"
+group = "test"
+for = "gradle"
+command = "${build} test"
+
+[[task_template]]
+id = "build"
+title = "Build"
+group = "build"
+for = "plain"
+command = "mkdir -p out && find . -maxdepth 4 -path ./out -prune -o -name '*.java' -print0 | xargs -0 javac -d out"
+
+[[task_template]]
+id = "rebuild"
+title = "Rebuild"
+group = "build"
+for = "plain"
+command = "rm -rf out && mkdir -p out && find . -maxdepth 4 -path ./out -prune -o -name '*.java' -print0 | xargs -0 javac -d out"
+
+[[task_template]]
+id = "export"
+title = "Package"
+group = "build"
+for = "plain"
+command = "mkdir -p out && find . -maxdepth 4 -path ./out -prune -o -name '*.java' -print0 | xargs -0 javac -d out && jar cf out/project.jar -C out ."
+
+# Run configurations (`.kernwood/run.toml`, `kind` = one of these ids; the first is the default).
+# Per build: `before` is a shell line, `run` the words of the program (each quoted). An item that
+# is only `${field}` of a `words` field gives 0..n words; an item with an empty field is left out;
+# a table item gives `words` once per part of `each` (`split`, `replace`, `cut`); `if` skips `run`
+# when that field is empty.
+[[run_kind]]
+id = "application"
+title = "Application"
+fields = [
+  { key = "main_class", title = "Main class", type = "string", required = true },
+  { key = "args", title = "Program arguments", type = "words" },
+  { key = "vm_options", title = "VM options", type = "words" },
+]
+  [[run_kind.for]]
+  build = "maven"
+  before = "${build} -B test-compile"
+  run = ["java", "${vm_options}", "-cp", "target/classes", "${main_class}", "${args}"]
+  [[run_kind.for]]
+  build = "gradle"
+  before = "${build} classes"
+  run = ["java", "${vm_options}", "-cp", "build/classes/java/main", "${main_class}", "${args}"]
+  [[run_kind.for]]
+  build = "plain"
+  before = "mkdir -p out && find . -maxdepth 4 -path ./out -prune -o -name '*.java' -print0 | xargs -0 javac -d out"
+  run = ["java", "${vm_options}", "-cp", "out", "${main_class}", "${args}"]
+
+[[run_kind]]
+id = "junit"
+title = "JUnit"
+fields = [{ key = "test_target", title = "Tests", type = "string" }]
+  [[run_kind.for]]
+  build = "maven"
+  run = ["${build}", "-B", "test", "-Dtest=${test_target}"]
+  [[run_kind.for]]
+  build = "gradle"
+  run = ["${build}", "test", { each = "test_target", split = ",", replace = ["#", "."], words = ["--tests", "${item}"] }]
+  [[run_kind.for]]
+  build = "plain"
+  before = "mkdir -p out && find . -maxdepth 4 -path ./out -prune -o -name '*.java' -print0 | xargs -0 javac -d out"
+  if = "test_target"
+  run = ["java", "-cp", "out", { each = "test_target", cut = "#", words = ["${item}"] }]
+
+[[run_kind]]
+id = "maven"
+title = "Maven"
+fields = [{ key = "goals", title = "Goals", type = "words", default = "test" }]
+  [[run_kind.for]]
+  run = ["${build:maven}", "-B", "${goals}"]
+
+[[run_kind]]
+id = "gradle"
+title = "Gradle"
+fields = [{ key = "goals", title = "Tasks", type = "words", default = "test" }]
+  [[run_kind.for]]
+  run = ["${build:gradle}", "${goals}"]
+
+# Tests (docs/contracts/core-features.md §2.13). `marks` finds the ▶ lines of an open file by its
+# text (regular expressions in JavaScript syntax): an `entry` line runs with `entry.run_kind`, a
+# `test` line (the line after an annotation matching `test`) with `run.run_kind`. The target is
+# `<package>.<container>` and, for one test, `#<name>`.
+[tests.marks]
+line_comment = "//"
+block_comment = ["/*", "*/"]
+open = "{"
+close = "}"
+package = '^\s*package\s+([a-zA-Z_][\w.]*)\s*;'
+container = '\b(?:class|record)\s+([A-Za-z_]\w*)'
+entry = '\b(?:public\s+static|static\s+public|static)?\s*void\s+main\s*\(\s*(?:String(?:\s*\.\.\.|\s*\[\s*\])\s+\w+|)\s*\)'
+test = '@(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b'
+test_name = '\bvoid\s+([A-Za-z_]\w*)\s*\('
+member = "#"
+
+[tests.entry]
+run_kind = "application"
+field = "main_class"
+
+[tests.run]
+run_kind = "junit"
+field = "test_target"
+
+# Go to Test: `main` ↔ `test` folders, the name with a suffix or prefix. A missing test is created
+# from `skeleton` (`${package_line}` is `package_line` with `${package}`, or empty without one).
+[tests.pair]
+extension = ".java"
+main = "/src/main/"
+test = "/src/test/"
+suffixes = ["Test", "Tests", "IT"]
+prefixes = ["Test"]
+create = "${name}Test"
+package_line = "package ${package};\n\n"
+skeleton = "${package_line}import org.junit.jupiter.api.Test;\n\nclass ${name} {\n\t@Test\n\tvoid todo() {\n\t}\n}\n"
+
+# Results: report files of the build, in the project and its direct sub-folders (modules).
+[tests.report]
+format = "junit-xml"
+folders = ["target/surefire-reports", "build/test-results/test"]
+
+# Links in Run output (docs/contracts/core-features.md §2.13): group numbers of each regular
+# expression (JavaScript syntax). A stack frame names the file and the class; the class's package
+# gives the folders, and a file not open is looked for under `roots` (the first `when` that matches).
+[[link_matcher]]
+regex = '\bat\s+([\w.$]+)\.(?:[\w$]+|<clinit>|<init>)\(([\w$]+\.java):(\d+)\)'
+file = 2
+line = 3
+qualifier = 1
+show_from = 2
+roots = [{ when = 'Tests?\.java$', dir = "src/test/java" }, { dir = "src/main/java" }]
+
+[[link_matcher]]
+regex = '((?:[A-Za-z]:)?[^\s:[\]()]+\.java):\[(\d+),(\d+)\]'
+file = 1
+line = 2
+column = 3
+
+[[link_matcher]]
+regex = '((?:[A-Za-z]:)?[^\s:[\]()]+\.java):(\d+)(?::(\d+))?'
+file = 1
+line = 2
+column = 3
+
+# Server errors that are really a state of the machine become a warning with a plain message
+# (docs/contracts/core-features.md §2.13): files by glob, `match` a regular expression (JavaScript
+# syntax, case ignored), only errors are rewritten.
+[[diagnostic_rewrite]]
+files = ["**/pom.xml"]
+match = 'Could not calculate build plan|CoreException.*plugin|PluginResolutionException|Failure to transfer|Cannot access .* in offline mode'
+severity = "warning"
+message = "Maven is offline: plugins or dependencies are missing from the local cache (~/.m2)."
+
+# Snippets (docs/contracts/core-features.md §2.12). `context`: any (typed prefix), postfix
+# (`expr.<prefix>`, `$EXPR` is the expression) or surround (Surround With, the selection is
+# `${TM_SELECTED_TEXT}`). Bodies use the LSP snippet syntax.
+[[snippet]]
+prefix = "psvm"
+language = "java"
+body = "public static void main(String[] args) {\n\t$0\n}"
+description = "main method"
+
+[[snippet]]
+prefix = "main"
+language = "java"
+body = "public static void main(String[] args) {\n\t$0\n}"
+description = "main method"
+
+[[snippet]]
+prefix = "sout"
+language = "java"
+body = "System.out.println($0);"
+description = "Print a line"
+
+[[snippet]]
+prefix = "souf"
+language = "java"
+body = "System.out.printf(\"$1\\n\"$0);"
+description = "Print formatted text"
+
+[[snippet]]
+prefix = "soutv"
+language = "java"
+body = "System.out.println(\"$1 = \" + ${1:value});$0"
+description = "Print a value with its name"
+
+[[snippet]]
+prefix = "soutm"
+language = "java"
+body = "System.out.println(\"$TM_FILENAME_BASE.$1\");$0"
+description = "Print the class name and a label"
+
+[[snippet]]
+prefix = "serr"
+language = "java"
+body = "System.err.println($0);"
+description = "Print a line to the error stream"
+
+[[snippet]]
+prefix = "fori"
+language = "java"
+body = "for (int i = 0; i < ${1:n}; i++) {\n\t$0\n}"
+description = "for loop with an index"
+
+[[snippet]]
+prefix = "iter"
+language = "java"
+body = "for (${1:var} ${2:item} : ${3:items}) {\n\t$0\n}"
+description = "for-each loop"
+
+[[snippet]]
+prefix = "ifn"
+language = "java"
+body = "if (${1:value} == null) {\n\t$0\n}"
+description = "if value is null"
+
+[[snippet]]
+prefix = "inn"
+language = "java"
+body = "if (${1:value} != null) {\n\t$0\n}"
+description = "if value is not null"
+
+[[snippet]]
+prefix = "thr"
+language = "java"
+body = "throw new $0"
+description = "throw new"
+
+[[snippet]]
+prefix = "St"
+language = "java"
+body = "String $0"
+description = "String"
+
+[[snippet]]
+prefix = "psf"
+language = "java"
+body = "public static final $0"
+description = "public static final"
+
+[[snippet]]
+prefix = "psfs"
+language = "java"
+body = "public static final String $0"
+description = "public static final String"
+
+[[snippet]]
+prefix = "psfi"
+language = "java"
+body = "public static final int $0"
+description = "public static final int"
+
+[[snippet]]
+prefix = "prsf"
+language = "java"
+body = "private static final $0"
+description = "private static final"
+
+[[snippet]]
+prefix = "forr"
+language = "java"
+body = "for (int i = ${1:n} - 1; i >= 0; i--) {\n\t$0\n}"
+description = "for loop, reversed"
+
+[[snippet]]
+prefix = "itli"
+language = "java"
+body = "for (int i = 0; i < ${1:list}.size(); i++) {\n\tvar ${2:item} = $1.get(i);\n\t$0\n}"
+description = "Loop over a list by index"
+
+[[snippet]]
+prefix = "toar"
+language = "java"
+body = "${1:list}.toArray(new ${2:Type}[0])$0"
+description = "List to array"
+
+[[snippet]]
+prefix = "mn"
+language = "java"
+body = "${1:a} = Math.min($1, ${2:b});$0"
+description = "Smaller of two values"
+
+[[snippet]]
+prefix = "mx"
+language = "java"
+body = "${1:a} = Math.max($1, ${2:b});$0"
+description = "Larger of two values"
+
+[[snippet]]
+prefix = "else-if"
+language = "java"
+body = "else if (${1:condition}) {\n\t$0\n}"
+description = "Add an else-if branch"
+
+[[snippet]]
+prefix = "itar"
+language = "java"
+body = "for (int i = 0; i < ${1:array}.length; i++) {\n\t${2:var} ${3:item} = $1[i];\n\t$0\n}"
+description = "Loop over an array"
+
+[[snippet]]
+prefix = "ritar"
+language = "java"
+body = "for (int i = ${1:array}.length - 1; i >= 0; i--) {\n\t${2:var} ${3:item} = $1[i];\n\t$0\n}"
+description = "Loop over an array, reversed"
+
+[[snippet]]
+prefix = "itco"
+language = "java"
+body = "for (${1:Iterator<Object>} ${2:it} = ${3:collection}.iterator(); $2.hasNext(); ) {\n\t${4:Object} ${5:item} = $2.next();\n\t$0\n}"
+description = "Loop over a collection with an iterator"
+
+[[snippet]]
+prefix = "iten"
+language = "java"
+body = "while (${1:enumeration}.hasMoreElements()) {\n\t${2:Object} ${3:item} = $1.nextElement();\n\t$0\n}"
+description = "Loop over an enumeration"
+
+[[snippet]]
+prefix = "itit"
+language = "java"
+body = "while (${1:iterator}.hasNext()) {\n\t${2:Object} ${3:item} = $1.next();\n\t$0\n}"
+description = "Loop with an iterator"
+
+[[snippet]]
+prefix = "itm"
+language = "java"
+body = "for (java.util.Map.Entry<${1:K}, ${2:V}> ${3:entry} : ${4:map}.entrySet()) {\n\t$1 ${5:key} = $3.getKey();\n\t$2 ${6:value} = $3.getValue();\n\t$0\n}"
+description = "Loop over map entries"
+
+[[snippet]]
+prefix = "ittok"
+language = "java"
+body = "for (java.util.StringTokenizer ${1:tokenizer} = new java.util.StringTokenizer(${2:text}); $1.hasMoreTokens(); ) {\n\tString ${3:token} = $1.nextToken();\n\t$0\n}"
+description = "Loop over the tokens of a string"
+
+[[snippet]]
+prefix = "inst"
+language = "java"
+body = "if (${1:value} instanceof ${2:Type} ${3:item}) {\n\t$0\n}"
+description = "if with an instanceof pattern"
+
+[[snippet]]
+prefix = "lst"
+language = "java"
+body = "${1:array}[$1.length - 1]"
+description = "Last element of an array"
+
+[[snippet]]
+prefix = "lazy"
+language = "java"
+body = "if (${1:value} == null) {\n\t$1 = new ${2:Type}($0);\n}"
+description = "Create a value if it is null"
+
+[[snippet]]
+prefix = "geti"
+language = "java"
+body = "public static ${1:$TM_FILENAME_BASE} getInstance() {\n\treturn ${2:INSTANCE};\n}"
+description = "Singleton accessor"
+
+[[snippet]]
+prefix = "serrc"
+language = "java"
+body = "System.err::println"
+description = "Method reference to System.err.println"
+
+[[snippet]]
+prefix = "soutc"
+language = "java"
+body = "System.out::println"
+description = "Method reference to System.out.println"
+
+[[snippet]]
+prefix = "soutp"
+language = "java"
+body = "System.out.println(${1:args});"
+description = "Print the arguments"
+
+[[snippet]]
+prefix = "iop"
+language = "java"
+body = "IO.println($0);"
+description = "Print a line with IO"
+
+[[snippet]]
+prefix = "ior"
+language = "java"
+body = "IO.readln($0);"
+description = "Read a line with IO"
+
+[[snippet]]
+prefix = "psvma"
+language = "java"
+body = "static void main(String[] args) {\n\t$0\n}"
+description = "Short main method"
+
+[[snippet]]
+prefix = "maina"
+language = "java"
+body = "static void main(String[] args) {\n\t$0\n}"
+description = "Short main method"
+
+[[snippet]]
+prefix = "sts"
+language = "java"
+body = "try (var scope = java.util.concurrent.StructuredTaskScope.open()) {\n\t$0\n\tscope.join();\n} catch (InterruptedException e) {\n\t// TODO: handle the interruption\n}"
+description = "Structured task scope"
+
+[[snippet]]
+prefix = "stss"
+language = "java"
+body = "try (var scope = new java.util.concurrent.StructuredTaskScope.ShutdownOnSuccess<${1:Object}>()) {\n\t$0\n\tscope.join();\n} catch (InterruptedException e) {\n\t// TODO: handle the interruption\n}"
+description = "Structured task scope, first success wins"
+
+[[snippet]]
+prefix = "stsf"
+language = "java"
+body = "try (var scope = new java.util.concurrent.StructuredTaskScope.ShutdownOnFailure()) {\n\t$0\n\tscope.join();\n} catch (InterruptedException e) {\n\t// TODO: handle the interruption\n}"
+description = "Structured task scope, first failure stops"
+
+[[snippet]]
+prefix = "var"
+language = "java"
+context = "postfix"
+body = "var ${1:name} = $EXPR;$0"
+description = "Declare a variable"
+
+[[snippet]]
+prefix = "if"
+language = "java"
+context = "postfix"
+body = "if ($EXPR) {\n\t$0\n}"
+description = "if on a condition"
+
+[[snippet]]
+prefix = "null"
+language = "java"
+context = "postfix"
+body = "if ($EXPR == null) {\n\t$0\n}"
+description = "if the value is null"
+
+[[snippet]]
+prefix = "nn"
+language = "java"
+context = "postfix"
+body = "if ($EXPR != null) {\n\t$0\n}"
+description = "if the value is not null"
+
+[[snippet]]
+prefix = "not"
+language = "java"
+context = "postfix"
+body = "!$EXPR"
+description = "Negate a condition"
+
+[[snippet]]
+prefix = "for"
+language = "java"
+context = "postfix"
+body = "for (var ${1:item} : $EXPR) {\n\t$0\n}"
+description = "for-each over the value"
+
+[[snippet]]
+prefix = "fori"
+language = "java"
+context = "postfix"
+body = "for (int ${1:i} = 0; $1 < $EXPR; $1++) {\n\t$0\n}"
+description = "for loop up to the value"
+
+[[snippet]]
+prefix = "return"
+language = "java"
+context = "postfix"
+body = "return $EXPR;"
+description = "Return the value"
+
+[[snippet]]
+prefix = "sout"
+language = "java"
+context = "postfix"
+body = "System.out.println($EXPR);"
+description = "Print the value"
+
+[[snippet]]
+prefix = "try"
+language = "java"
+context = "postfix"
+body = "try {\n\t$EXPR;\n} catch (${1:Exception} ${2:e}) {\n\t$0\n}"
+description = "Wrap in try-catch"
+
+[[snippet]]
+prefix = "cast"
+language = "java"
+context = "postfix"
+body = "((${1:Type}) $EXPR)"
+description = "Cast to a type"
+
+[[snippet]]
+prefix = "stream"
+language = "java"
+context = "postfix"
+body = "$EXPR.stream()"
+description = "Call stream()"
+
+[[snippet]]
+prefix = "opt"
+language = "java"
+context = "postfix"
+body = "java.util.Optional.ofNullable($EXPR)"
+description = "Wrap in Optional"
+
+[[snippet]]
+prefix = "try-catch"
+language = "java"
+context = "surround"
+body = "try {\n\t${TM_SELECTED_TEXT}\n} catch (${1:Exception} ${2:e}) {\n\t$0\n}"
+description = "try / catch"
+
+[[snippet]]
+prefix = "try-finally"
+language = "java"
+context = "surround"
+body = "try {\n\t${TM_SELECTED_TEXT}\n} finally {\n\t$0\n}"
+description = "try / finally"
+
+[[snippet]]
+prefix = "if"
+language = "java"
+context = "surround"
+body = "if (${1:condition}) {\n\t${TM_SELECTED_TEXT}\n}$0"
+description = "if"
+
+[[snippet]]
+prefix = "if-else"
+language = "java"
+context = "surround"
+body = "if (${1:condition}) {\n\t${TM_SELECTED_TEXT}\n} else {\n\t$0\n}"
+description = "if / else"
+
+[[snippet]]
+prefix = "while"
+language = "java"
+context = "surround"
+body = "while (${1:condition}) {\n\t${TM_SELECTED_TEXT}\n}$0"
+description = "while"
+
+[[snippet]]
+prefix = "for-each"
+language = "java"
+context = "surround"
+body = "for (${1:var} ${2:item} : ${3:items}) {\n\t${TM_SELECTED_TEXT}\n}$0"
+description = "for each"
+
+[[snippet]]
+prefix = "for"
+language = "java"
+context = "surround"
+body = "for (int ${1:i} = 0; $1 < ${2:n}; $1++) {\n\t${TM_SELECTED_TEXT}\n}$0"
+description = "for"
+
+[[snippet]]
+prefix = "synchronized"
+language = "java"
+context = "surround"
+body = "synchronized (${1:this}) {\n\t${TM_SELECTED_TEXT}\n}$0"
+description = "synchronized"
+
+[[snippet]]
+prefix = "runnable"
+language = "java"
+context = "surround"
+body = "Runnable ${1:task} = () -> {\n\t${TM_SELECTED_TEXT}\n};$0"
+description = "Runnable"
+
+[[snippet]]
+prefix = "callable"
+language = "java"
+context = "surround"
+body = "java.util.concurrent.Callable<${1:Object}> ${2:task} = () -> {\n\t${TM_SELECTED_TEXT}\n};$0"
+description = "Callable"
+
+[[snippet]]
+prefix = "read-lock"
+language = "java"
+context = "surround"
+body = "${1:lock}.readLock().lock();\ntry {\n\t${TM_SELECTED_TEXT}\n} finally {\n\t$1.readLock().unlock();\n}$0"
+description = "Read lock"
+
+[[snippet]]
+prefix = "write-lock"
+language = "java"
+context = "surround"
+body = "${1:lock}.writeLock().lock();\ntry {\n\t${TM_SELECTED_TEXT}\n} finally {\n\t$1.writeLock().unlock();\n}$0"
+description = "Write lock"
+
+[[snippet]]
+prefix = "parens"
+language = "java"
+context = "surround"
+body = "(${TM_SELECTED_TEXT})$0"
+description = "Parentheses ( )"
+
+[[snippet]]
+prefix = "braces"
+language = "java"
+context = "surround"
+body = "{\n\t${TM_SELECTED_TEXT}\n}$0"
+description = "Braces { \"{\" } { \"}\" }"
+
+[[snippet]]
+prefix = "quotes"
+language = "java"
+context = "surround"
+body = "\"${TM_SELECTED_TEXT}\"$0"
+description = "Quotes \" \""
+
+# File templates of "New" (docs/contracts/core-features.md §2.11): `$0` is where the cursor goes;
+# `${extends}`/`${implements}` are the typed clauses as `[languages.java.new_file] clauses` writes
+# them; `forbid` refuses a clause, `defaults` fills one that was not typed.
+[[template]]
+id = "java.class"
+kind = "file"
+language = "java"
+title = "Class"
+icon = "jClass"
+body = "public class ${name}${extends}${implements} {\n    $0\n}\n"
+
+[[template]]
+id = "java.interface"
+kind = "file"
+language = "java"
+title = "Interface"
+icon = "jInterface"
+body = "public interface ${name}${extends} {\n    $0\n}\n"
+forbid = ["implements"]
+
+[[template]]
+id = "java.record"
+kind = "file"
+language = "java"
+title = "Record"
+icon = "jRecord"
+body = "public record ${name}($0)${implements} {\n}\n"
+forbid = ["extends"]
+
+[[template]]
+id = "java.enum"
+kind = "file"
+language = "java"
+title = "Enum"
+icon = "jEnum"
+body = "public enum ${name}${implements} {\n    $0\n}\n"
+forbid = ["extends"]
+
+[[template]]
+id = "java.annotation"
+kind = "file"
+language = "java"
+title = "Annotation"
+icon = "jAnnotation"
+body = "public @interface ${name} {\n    $0\n}\n"
+forbid = ["extends", "implements"]
+
+[[template]]
+id = "java.abstract"
+kind = "file"
+language = "java"
+title = "Abstract class"
+icon = "jAbstract"
+body = "public abstract class ${name}${extends}${implements} {\n    $0\n}\n"
+
+[[template]]
+id = "java.exception"
+kind = "file"
+language = "java"
+title = "Exception"
+icon = "jException"
+body = "public class ${name}${extends}${implements} {\n    public ${name}(String message) {\n        super(message);$0\n    }\n}\n"
+defaults = { extends = "Exception" }
+
+[[template]]
+id = "java.main"
+kind = "file"
+language = "java"
+title = "Main class"
+icon = "jClass"
+body = "public class ${name}${extends}${implements} {\n    public static void main(String[] args) {\n        $0\n    }\n}\n"
+
+[[template]]
+id = "java.dto"
+kind = "file"
+language = "java"
+title = "DTO record"
+icon = "jRecord"
+body = "public record ${name}(\n    $0String id\n)${implements} {\n}\n"
+forbid = ["extends"]
+
+[[template]]
+id = "java.test"
+kind = "file"
+language = "java"
+title = "Test class"
+icon = "jTest"
+body = "import org.junit.jupiter.api.Test;\n\nclass ${name}${extends}${implements} {\n    @Test\n    void shouldWork() {\n        $0\n    }\n}\n"
+
+# Downloads (docs/contracts/core.md §2.5). The packing step fills `url`, `sha256` and `size` of
+# the archives it builds and signs the result; a `TODO` here is never shipped (`manifest::parse_plan`
+# refuses it). `dest` is the folder inside the core that the server starts from.
+[[download]]
+id = "jdk"
+name = "Temurin JDK 25"
+provides = "sdk:jdk@25"
+version = "25.0.5+2"
+license = "GPL-2.0-with-classpath-exception"
+used_for = "compile, run, test"
+  [[download.file]]
+  platform = "linux-x64"
+  url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+  sha256 = "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+  size = 141362230
+  archive = "tar.gz"
+  strip = 1
+  dest = "jre"
+
+[[download]]
+id = "jdtls"
+name = "Eclipse JDT Language Server"
+provides = "server:jdtls"
+version = "1.63.0"
+license = "EPL-2.0"
+used_for = "completion, errors, rename"
+  [[download.file]]
+  platform = "any"
+  url = "https://richardspinola.github.io/kernwood-cores/files/java/jdt-language-server-1.63.0-202610191322.tar.gz"
+  sha256 = "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4"
+  size = 51143565
+  archive = "tar.gz"
+  dest = "jdtls"
+
+# Build tools (Apache-2.0), the official binaries. Tasks of this core find them on `PATH` after
+# the JDK and before the system's; a project wrapper (mvnw, gradlew) is called by its own path.
+[[download]]
+id = "maven"
+name = "Apache Maven"
+provides = "tool:maven"
+version = "3.10.2"
+license = "Apache-2.0"
+used_for = "projects with pom.xml"
+  [[download.file]]
+  platform = "any"
+  url = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.2/apache-maven-3.10.2-bin.tar.gz"
+  sha256 = "8ba13121794243e604dbca50439f6ae649ce602675a167129556fd502947b249"
+  size = 9283057
+  archive = "tar.gz"
+  strip = 1
+  dest = "maven"
+
+[[download]]
+id = "gradle"
+name = "Gradle"
+provides = "tool:gradle"
+version = "9.9.3"
+license = "Apache-2.0"
+used_for = "projects with build.gradle"
+  [[download.file]]
+  platform = "any"
+  url = "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip"
+  sha256 = "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
+  size = 134970743
+  archive = "zip"
+  strip = 1
+  dest = "gradle"
+
+# The Java debug adapter (Microsoft java-debug, an Eclipse plugin of jdtls). EPL-1.0. The file is
+# the one Kernwood tests with; the bytes are pinned by the hash.
+[[download]]
+id = "java-debug"
+name = "Java debugger"
+provides = "adapter:java-debug"
+version = "0.53.2"
+license = "EPL-1.0"
+used_for = "breakpoints, variables"
+  [[download.file]]
+  platform = "any"
+  url = "https://richardspinola.github.io/kernwood-cores/files/java/com.microsoft.java.debug.plugin-0.53.2.jar"
+  sha256 = "a1844dc833ef5237f03d68f794cc2eb879331c41dd7b5c27d1e0b0c616afc52e"
+  size = 3161360
+  dest = "java-debug/com.microsoft.java.debug.plugin-0.53.2.jar"
+
+# Lombok, MIT. The service starts jdtls with `-javaagent` on this file when it is installed.
+[[download]]
+id = "lombok"
+name = "Lombok"
+provides = "agent:lombok"
+version = "1.18.39"
+license = "MIT"
+used_for = "@Getter, @Builder…"
+  [[download.file]]
+  platform = "any"
+  url = "https://richardspinola.github.io/kernwood-cores/files/java/lombok-1.18.39-4050.jar"
+  sha256 = "f3a97fe9ffeb00674877073b0ac4930e2143ec2f93bf68bf281cef729e945705"
+  size = 2028749
+  dest = "lombok.jar"
+
+[[command]]
+id = "java.project.reload"
+title = "Reload Java Project"
+lsp_notify = "java/projectConfigurationUpdate"
+restricted = false
+
+[[command]]
+id = "java.maven.tree"
+title = "List Maven Modules"
+lsp = "java.project.getAll"
+restricted = false
+
+# Debug (docs/contracts/core-features.md §2.17): how `debug/start` launches a run configuration
+# of the entry kind. `${<field>}` is a field of the run configuration (plus `working_dir` and
+# `root`); a step's answer is `${<name>}`, its items `${<name>.N}`.
+[debug]
+adapter_id = "java"
+port = "java.debug.start"
+
+[[debug.step]]
+name = "cp"
+command = "java.debug.classpath"
+args = ["${main_class}", "${projectName}"]
+
+[debug.launch]
+mainClass = "${main_class}"
+projectName = "${projectName}"
+modulePaths = "${cp.0}"
+classPaths = "${cp.1}"
+args = "${args}"
+vmArgs = "${vm_options}"
+cwd = "${working_dir}"
+noDebug = false
+stopOnEntry = false
+# The program runs in the Run terminal, where it reads input (`Scanner`): java-debug asks for it
+# with `runInTerminal`, and the service starts `[debug.terminal]` instead of what it asked for.
+console = "integratedTerminal"
+
+[debug.terminal]
+# Only the port is read from the adapter's request.
+port = '^-agentlib:jdwp=.*address=(?:localhost|127\.0\.0\.1):(\d+)'
+command = [
+  "java", "-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=127.0.0.1:${port}",
+  "${vm_options:words}",
+  ["--module-path", "${cp.0:path}"],
+  ["-cp", "${cp.1:path}"],
+  "${main_class}",
+  "${args:words}",
+]
+
+[debug.required]
+mainClass = "missing main class"
+classPaths = "no class path: the project is not built or not imported yet"
+
+[[command]]
+id = "java.debug.start"
+title = "Start Java Debug Session"
+lsp = "vscode.java.startDebugSession"
+restricted = false
+# Only `debug/start` (behind the tasks gate) calls it; the front cannot.
+internal = true
+
+[[command]]
+id = "java.debug.classpath"
+title = "Resolve Debug Class Path"
+lsp = "vscode.java.resolveClasspath"
+restricted = false
+internal = true
+
+# New project. Fields are asked in the sheet; `${<key>}` is the value, `${<key>_<form>}` a form of a
+# value that is set ("" when empty), `${<key>_or_default}` the value or its default.
+# `${project_name}` and `${artifact}` (the name in lower case, safe characters) come from the base.
+[[template]]
+id = "java.maven-app"
+kind = "project"
+language = "java"
+group = "Java core"
+title = "Console app · Maven"
+note = "Java templates create the files now. Install the Java core later in Settings."
+description = "main class, tests, pom.xml"
+fields = [
+  { key = "package", title = "Group ID", default = "com.example", required = true, pattern = '^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$', error = "Group ID must be a valid Java package name.", separator = ".", forms = { path = "${path}/", line = "package ${value};\n\n", dot = "${value}." } },
+  { key = "jdk", title = "JDK version", default = "21", choices = [{ value = "21", title = "JDK 21 LTS" }, { value = "25", title = "JDK 25" }, { value = "17", title = "JDK 17 LTS" }] },
+]
+[template.files]
+"pom.xml" = "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${package_or_default}</groupId>\n  <artifactId>${artifact}</artifactId>\n  <version>0.1.0-SNAPSHOT</version>\n  <properties>\n    <maven.compiler.release>${jdk}</maven.compiler.release>\n    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>\n  </properties>\n</project>\n"
+"src/main/java/${package_path}App.java" = "${package_line}public class App {\n    public static void main(String[] args) {\n        System.out.println(\"Hello from Kernwood\");\n    }\n}\n"
+"src/test/java/${package_path}AppTest.java" = "${package_line}class AppTest {\n}\n"
+".gitignore" = "target/\n.kernwood/local.toml\n"
+
+[[template]]
+id = "java.gradle-app"
+kind = "project"
+language = "java"
+title = "Console app · Gradle"
+note = "Java templates create the files now. Install the Java core later in Settings."
+description = "Kotlin DSL build"
+fields = [
+  { key = "package", title = "Group ID", default = "com.example", required = true, pattern = '^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$', error = "Group ID must be a valid Java package name.", separator = ".", forms = { path = "${path}/", line = "package ${value};\n\n", dot = "${value}." } },
+  { key = "jdk", title = "JDK version", default = "21", choices = [{ value = "21", title = "JDK 21 LTS" }, { value = "25", title = "JDK 25" }, { value = "17", title = "JDK 17 LTS" }] },
+]
+[template.files]
+"settings.gradle.kts" = "rootProject.name = \"${artifact}\"\n"
+"build.gradle.kts" = "plugins {\n    application\n}\n\njava {\n    toolchain {\n        languageVersion.set(JavaLanguageVersion.of(${jdk}))\n    }\n}\n\napplication {\n    mainClass.set(\"${package_dot}App\")\n}\n"
+"src/main/java/${package_path}App.java" = "${package_line}public class App {\n    public static void main(String[] args) {\n        System.out.println(\"Hello from Kernwood\");\n    }\n}\n"
+".gitignore" = ".gradle/\nbuild/\n.kernwood/local.toml\n"
+
+[[template]]
+id = "java.simple"
+kind = "project"
+language = "java"
+title = "Simple Java"
+note = "Java templates create the files now. Install the Java core later in Settings."
+description = "main class, no build tool"
+fields = [
+  { key = "package", title = "Group ID", default = "com.example", required = false, pattern = '^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$', error = "Group ID must be a valid Java package name.", separator = ".", forms = { path = "${path}/", line = "package ${value};\n\n", dot = "${value}." } },
+  { key = "jdk", title = "JDK version", default = "21", choices = [{ value = "21", title = "JDK 21 LTS" }, { value = "25", title = "JDK 25" }, { value = "17", title = "JDK 17 LTS" }] },
+]
+[template.files]
+"src/${package_path}Main.java" = "${package_line}public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello from Kernwood\");\n    }\n}\n"
+".gitignore" = "out/\n*.class\n.kernwood/local.toml\n"
+
+[[template]]
+id = "java.maven-lib"
+kind = "project"
+language = "java"
+title = "Library · Maven"
+note = "Java templates create the files now. Install the Java core later in Settings."
+description = "no main class"
+fields = [
+  { key = "package", title = "Group ID", default = "com.example", required = true, pattern = '^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$', error = "Group ID must be a valid Java package name.", separator = ".", forms = { path = "${path}/", line = "package ${value};\n\n", dot = "${value}." } },
+  { key = "jdk", title = "JDK version", default = "21", choices = [{ value = "21", title = "JDK 21 LTS" }, { value = "25", title = "JDK 25" }, { value = "17", title = "JDK 17 LTS" }] },
+]
+[template.files]
+"pom.xml" = "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>${package_or_default}</groupId>\n  <artifactId>${artifact}</artifactId>\n  <version>0.1.0-SNAPSHOT</version>\n  <properties>\n    <maven.compiler.release>${jdk}</maven.compiler.release>\n    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>\n  </properties>\n</project>\n"
+"src/main/java/${package_path}Lib.java" = "${package_line}public class Lib {\n    public static String greeting() {\n        return \"Hello\";\n    }\n}\n"
+".gitignore" = "target/\n.kernwood/local.toml\n"
+
+# Generate (Alt+Insert) and Override: jdtls' own requests, as the vscode-java client calls them.
+# Each `[[dialog]]` asks a status request for rows, lets the user pick and sends them back; the
+# answer is a WorkspaceEdit. `${codeAction}` is the CodeActionParams at the cursor/selection,
+# `${textDocument}`/`${range}`/`${context}` its parts, `${picked}` the chosen rows, `${source.<key>}`
+# a part of the status answer. Accessor `kind`: 0 getter, 1 setter, 2 both.
+[[command]]
+id = "java.generate.constructorsStatus"
+palette = false
+title = "Constructor status"
+lsp_request = "java/checkConstructorsStatus"
+restricted = false
+
+[[command]]
+id = "java.generate.constructors"
+palette = false
+title = "Generate constructors"
+lsp_request = "java/generateConstructors"
+restricted = false
+
+[[command]]
+id = "java.generate.accessorsStatus"
+palette = false
+title = "Accessors not yet written"
+lsp_request = "java/resolveUnimplementedAccessors"
+restricted = false
+
+[[command]]
+id = "java.generate.accessors"
+palette = false
+title = "Generate accessors"
+lsp_request = "java/generateAccessors"
+restricted = false
+
+[[command]]
+id = "java.generate.toStringStatus"
+palette = false
+title = "toString status"
+lsp_request = "java/checkToStringStatus"
+restricted = false
+
+[[command]]
+id = "java.generate.toString"
+palette = false
+title = "Generate toString"
+lsp_request = "java/generateToString"
+restricted = false
+
+[[command]]
+id = "java.generate.hashCodeEqualsStatus"
+palette = false
+title = "equals/hashCode status"
+lsp_request = "java/checkHashCodeEqualsStatus"
+restricted = false
+
+[[command]]
+id = "java.generate.hashCodeEquals"
+palette = false
+title = "Generate equals/hashCode"
+lsp_request = "java/generateHashCodeEquals"
+restricted = false
+
+[[command]]
+id = "java.generate.overridable"
+palette = false
+title = "Overridable methods"
+lsp_request = "java/listOverridableMethods"
+restricted = false
+
+[[command]]
+id = "java.generate.override"
+palette = false
+title = "Override methods"
+lsp_request = "java/addOverridableMethods"
+restricted = false
+
+[[command]]
+id = "java.generate.delegateStatus"
+palette = false
+title = "Fields with methods to delegate"
+lsp_request = "java/checkDelegateMethodsStatus"
+restricted = false
+
+[[command]]
+id = "java.generate.delegate"
+palette = false
+title = "Generate delegate methods"
+lsp_request = "java/generateDelegateMethods"
+restricted = false
+
+[[dialog]]
+id = "java.generate.constructor"
+menu = "generate"
+title = "Constructor"
+source = { command = "java.generate.constructorsStatus", args = "${codeAction}", rows = "fields", label = "${name}", detail = "${type}" }
+pick = "many"
+choose = { rows = "constructors", label = "super(${parameters})", none = "Don't call a superclass constructor" }
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.constructors", args = { context = "${codeAction}", constructors = "${chosen}", fields = "${picked}" } }
+
+[[dialog]]
+id = "java.generate.getter"
+menu = "generate"
+title = "Getter"
+source = { command = "java.generate.accessorsStatus", args = { textDocument = "${textDocument}", range = "${range}", context = "${context}", kind = 0 }, label = "${fieldName}", detail = "${typeName}" }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.accessors", args = { context = "${codeAction}", accessors = "${picked}" } }
+empty = "Every field already has a getter."
+
+[[dialog]]
+id = "java.generate.setter"
+menu = "generate"
+title = "Setter"
+source = { command = "java.generate.accessorsStatus", args = { textDocument = "${textDocument}", range = "${range}", context = "${context}", kind = 1 }, label = "${fieldName}", detail = "${typeName}" }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.accessors", args = { context = "${codeAction}", accessors = "${picked}" } }
+empty = "Every field already has a setter."
+
+[[dialog]]
+id = "java.generate.getterSetter"
+menu = "generate"
+title = "Getter and Setter"
+source = { command = "java.generate.accessorsStatus", args = { textDocument = "${textDocument}", range = "${range}", context = "${context}", kind = 2 }, label = "${fieldName}", detail = "${typeName}" }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.accessors", args = { context = "${codeAction}", accessors = "${picked}" } }
+empty = "Every field already has a getter and a setter."
+
+[[dialog]]
+id = "java.generate.equalsHashCode"
+menu = "generate"
+title = "equals() and hashCode()"
+source = { command = "java.generate.hashCodeEqualsStatus", args = "${codeAction}", rows = "fields", label = "${name}", detail = "${type}" }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments", "cores.java.gen.equals_objects", "cores.java.gen.equals_instanceof", "cores.java.gen.blocks"]
+submit = { command = "java.generate.hashCodeEquals", args = { context = "${codeAction}", fields = "${picked}", regenerate = true } }
+empty = "This class has no fields to compare."
+
+[[dialog]]
+id = "java.generate.toString"
+menu = "generate"
+title = "toString()"
+source = { command = "java.generate.toStringStatus", args = "${codeAction}", rows = "fields", label = "${name}", detail = "${type}", checked = "isSelected" }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments", "cores.java.gen.tostring_style", "cores.java.gen.tostring_skip_nulls", "cores.java.gen.tostring_arrays", "cores.java.gen.tostring_limit"]
+submit = { command = "java.generate.toString", args = { context = "${codeAction}", fields = "${picked}" } }
+
+[[dialog]]
+id = "java.generate.override"
+menu = "generate"
+title = "Override Methods…"
+source = { command = "java.generate.overridable", args = "${codeAction}", rows = "methods", where = "!unimplemented", label = "${name}(${parameters})", detail = "${declaringClass}", checked = false }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.override", args = { context = "${codeAction}", overridableMethods = "${picked}" } }
+empty = "Nothing to override here."
+
+[[dialog]]
+id = "java.generate.implement"
+menu = "generate"
+title = "Implement Methods…"
+source = { command = "java.generate.overridable", args = "${codeAction}", rows = "methods", where = "unimplemented", label = "${name}(${parameters})", detail = "${declaringClass}" }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.override", args = { context = "${codeAction}", overridableMethods = "${picked}" } }
+empty = "Every abstract method is already implemented."
+
+[[dialog]]
+id = "java.generate.delegate"
+menu = "generate"
+title = "Delegate Methods…"
+source = { command = "java.generate.delegateStatus", args = "${codeAction}", rows = "delegateFields", each = "delegateMethods", group = "${parent.field.name}: ${parent.field.type}", label = "${item.name}(${item.parameters})", checked = false, picked = { field = "${parent.field}", delegateMethod = "${item}" } }
+pick = "many"
+options = ["cores.java.gen.insert", "cores.java.gen.comments"]
+submit = { command = "java.generate.delegate", args = { context = "${codeAction}", delegateEntries = "${picked}" } }
+empty = "No field here has methods to delegate to."
+
+# File icons. `files`: name or glob → base icon. `kinds`: the tree reads the first 8 KiB of each
+# visible file matching `files` and shows the icon of the first rule that matches (a type that
+# comes first in the file wins over a nested one), without the extension.
+[icons]
+ring = "cup"
+hat = "cup"                           # Kernu's hat on the Home for projects of this core
+badge = "J"                           # short mark in the Home cores list
+
+[icons.files]
+"*.java" = "cup"
+"pom.xml" = "buildHex"
+"build.gradle" = "buildHexAlt"
+"build.gradle.kts" = "buildHexAlt"
+"settings.gradle" = "buildHexAlt"
+"settings.gradle.kts" = "buildHexAlt"
+"mvnw" = "shell"
+"gradlew" = "shell"
+
+[icons.kinds]
+files = '\.java$'
+hide_extension = true
+rules = [
+  { match = '@interface\s+[A-Za-z_$]', icon = "jAnnotation" },
+  { match = '^(?:(?!\b(?:class|enum|record)\s+[A-Za-z_$])[\s\S])*?\binterface\s+[A-Za-z_$]', icon = "jInterface" },
+  { match = '^(?:(?!\b(?:class|interface|record)\s+[A-Za-z_$])[\s\S])*?\benum\s+[A-Za-z_$]', icon = "jEnum" },
+  { match = '^(?:(?!\b(?:class|interface|enum)\s+[A-Za-z_$])[\s\S])*?\brecord\s+[A-Za-z_$]', icon = "jRecord" },
+  { match = '@Test\b|import\s+(?:static\s+)?org\.junit', icon = "jTest" },
+  { match = '\bextends\s+(?:[\w.]*\.)?\w*(?:Exception|Error|Throwable)\b', icon = "jException" },
+  { match = '\babstract\s+(?:\w+\s+)*class\b', icon = "jAbstract" },
+  { match = '\bclass\s+[A-Za-z_$]', icon = "jClass" },
+]
